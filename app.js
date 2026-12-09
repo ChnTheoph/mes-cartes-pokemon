@@ -4,7 +4,8 @@
 
 const API = "https://api.tcgdex.net/v2";
 const STORE_KEY = "mes-cartes-pokemon-v1";
-const MAX_AGE_MS = 24 * 3600 * 1000; // prix rafraîchis s'ils ont plus de 24 h
+const MAX_AGE_MS = 48 * 3600 * 1000; // prix remis à jour tous les deux jours
+const HIST_KEY = "mes-cartes-pokemon-historique-v1";
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -56,15 +57,33 @@ $("#search-form").addEventListener("submit", async (e) => {
   }
 });
 
-function openAdd(brief) {
+// Ouvre la fenêtre d'ajout (brief = résultat de recherche) ou de modification (existing = carte de la collection).
+function openAdd(brief, existing = null) {
   const dlg = $("#add-dialog-tpl").content.firstElementChild.cloneNode(true);
   document.body.appendChild(dlg);
   $(".add-img", dlg).src = brief.image ? `${brief.image}/low.webp` : "";
   $(".add-title", dlg).textContent = `${brief.name} (${brief.id})`;
+  const f = $("form", dlg);
+  const syncGrade = () => dlg.querySelectorAll(".graded-only").forEach((el) => (el.hidden = f.grader.value === ""));
+  f.grader.addEventListener("change", syncGrade);
+  if (existing) {
+    for (const k of ["qty", "variant", "lang", "cond", "grader", "grade"]) if (existing[k] != null) f[k].value = existing[k];
+    if (existing.manualPrice) f.manualPrice.value = existing.manualPrice;
+    $('button[value="ok"]', dlg).textContent = "Enregistrer";
+  }
+  syncGrade();
+  const gradeFields = () => ({
+    grader: f.grader.value,
+    grade: f.grader.value ? f.grade.value.trim() : "",
+    manualPrice: f.grader.value ? parseFloat(String(f.manualPrice.value).replace(",", ".")) || null : null,
+  });
   dlg.addEventListener("close", async () => {
-    if (dlg.returnValue === "ok") {
-      const f = $("form", dlg);
+    if (dlg.returnValue === "ok" && existing) {
+      Object.assign(existing, { qty: Math.max(1, parseInt(f.qty.value, 10) || 1), variant: f.variant.value, lang: f.lang.value, cond: f.cond.value, ...gradeFields() });
+      save(); render(); snapshot();
+    } else if (dlg.returnValue === "ok") {
       const card = {
+        ...gradeFields(),
         uid: crypto.randomUUID(),
         id: brief.id,
         apiLang: brief._lang || "fr",
@@ -80,6 +99,7 @@ function openAdd(brief) {
       save();
       render();
       await refresh(card, true);
+      snapshot();
     }
     dlg.remove();
   });
@@ -87,13 +107,26 @@ function openAdd(brief) {
 }
 
 // ---------- Prix ----------
+// Types Pokémon : l'API anglaise renvoie les noms anglais, on les traduit.
+const TYPES_FR = { Grass: "Plante", Fire: "Feu", Water: "Eau", Lightning: "Électrique", Psychic: "Psy", Fighting: "Combat", Darkness: "Obscurité", Metal: "Métal", Fairy: "Fée", Dragon: "Dragon", Colorless: "Incolore" };
+const CAT_FR = { Trainer: "Dresseur", Energy: "Énergie", "Pokemon": "Pokémon" };
+function typesOf(full) {
+  if (full.types?.length) return full.types.map((t) => TYPES_FR[t] || t);
+  const cat = full.category || "";
+  return [CAT_FR[cat] || cat || "Autre"];
+}
+const typeLabel = (c) => (c.types?.length ? c.types.join(" / ") : null);
+
 async function refresh(card, force = false) {
-  if (!force && card.fetched && Date.now() - card.fetched < MAX_AGE_MS) return;
+  if (!force && card.fetched && card.types && Date.now() - card.fetched < MAX_AGE_MS) return;
   try {
     const full = await getJSON(`${API}/${card.apiLang}/cards/${encodeURIComponent(card.id)}`);
     card.setName = full.set?.name || card.setName;
+    card.setId = full.set?.id || card.setId;
+    if (!card.releaseDate && card.setId) card.releaseDate = await setReleaseDate(card.apiLang, card.setId);
     card.localId = full.localId;
     card.rarity = full.rarity;
+    card.types = typesOf(full);
     card.pricing = full.pricing || null;
     // Les prix sont communs à toutes les langues ; si la version FR n'en a pas, on tente l'anglaise.
     if (!card.pricing && card.apiLang !== "en") {
@@ -109,6 +142,52 @@ async function refresh(card, force = false) {
   render();
 }
 
+// Date de sortie de la série (pour trier par âge), mise en cache dans le navigateur.
+const SETS_KEY = "mes-cartes-pokemon-series-v1";
+async function setReleaseDate(lang, setId) {
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem(SETS_KEY)) || {}; } catch {}
+  if (cache[setId]) return cache[setId];
+  const set = await getJSON(`${API}/${lang}/sets/${encodeURIComponent(setId)}`).catch(() => null);
+  const d = set?.releaseDate || null;
+  if (d) { cache[setId] = d; localStorage.setItem(SETS_KEY, JSON.stringify(cache)); }
+  return d;
+}
+
+// ---------- Tri et favoris ----------
+const VIEW_KEY = "mes-cartes-pokemon-affichage-v1";
+let view = { sort: "added", fav: false, type: "" };
+try { view = { ...view, ...JSON.parse(localStorage.getItem(VIEW_KEY)) }; } catch {}
+const saveView = () => localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+// Prix estimé d'une carte : la valeur saisie pour une carte gradée, sinon la tendance Cardmarket.
+const estOf = (c) => (c.grader && c.manualPrice) || cardmarketRow(c.pricing?.cardmarket, c.variant)?.estimate || null;
+const dateOf = (c) => c.releaseDate || null;
+function sortedCards() {
+  const list = cards.filter((c) => (!view.fav || c.fav) && (!view.type || (c.types || []).includes(view.type)));
+  const byNull = (a, b, f, dir) => { const x = f(a), y = f(b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return x < y ? -dir : x > y ? dir : 0; };
+  const cmp = {
+    added: (a, b) => (b.added || 0) - (a.added || 0),
+    "price-desc": (a, b) => byNull(a, b, estOf, -1),
+    "price-asc": (a, b) => byNull(a, b, estOf, 1),
+    set: (a, b) => (a.setName || "").localeCompare(b.setName || "", "fr") || byNull(a, b, (c) => parseInt(c.localId, 10) || null, 1),
+    type: (a, b) => byNull(a, b, typeLabel, 1) || (a.name || "").localeCompare(b.name || "", "fr"),
+    "age-old": (a, b) => byNull(a, b, dateOf, 1),
+    "age-new": (a, b) => byNull(a, b, dateOf, -1),
+    name: (a, b) => a.name.localeCompare(b.name, "fr"),
+  }[view.sort] || (() => 0);
+  return list.sort(cmp);
+}
+$("#sort").value = view.sort;
+$("#sort").addEventListener("change", (e) => { view.sort = e.target.value; saveView(); render(); });
+$("#type-filter").addEventListener("change", (e) => { view.type = e.target.value; saveView(); render(); });
+function renderTypeFilter() {
+  const sel = $("#type-filter");
+  const all = [...new Set(cards.flatMap((c) => c.types || []))].sort((a, b) => a.localeCompare(b, "fr"));
+  if (view.type && !all.includes(view.type)) all.push(view.type);
+  sel.innerHTML = `<option value="">Tous les types</option>` + all.map((t) => `<option${t === view.type ? " selected" : ""}>${esc(t)}</option>`).join("");
+}
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => { view.fav = t.dataset.fav === "1"; saveView(); render(); }));
+
 function cardmarketRow(cm, variant) {
   if (!cm) return null;
   const sfx = variant === "reverse" && (cm["avg-holo"] || cm["low-holo"]) ? "-holo" : "";
@@ -122,7 +201,8 @@ function cardmarketRow(cm, variant) {
     high: recent.length ? Math.max(...recent) : null,
     extra: `Tendance ${eur(g("trend"))}`,
     updated: cm.updated,
-    eurAvg: g("avg") ?? g("trend"),
+    // Prix estimé = tendance du marché Cardmarket, sinon moyenne 30 jours, sinon moyenne.
+    estimate: g("trend") ?? g("avg30") ?? g("avg"),
   };
 }
 
@@ -148,11 +228,13 @@ function tcgplayerRow(tp, variant) {
   };
 }
 
+const GRADERS = { PSA: "PSA", PCA: "PCA", CGC: "CGC", BGS: "BGS (Beckett)", CA: "Collect Aura", SGC: "SGC", autre: "Autre société" };
 function searchLinks(card) {
-  const q = encodeURIComponent(`${card.name} ${card.localId || ""} ${card.setName || ""}`.trim());
+  const gradeTxt = card.grader && card.grader !== "autre" ? ` ${card.grader === "CA" ? "Collect Aura" : card.grader} ${card.grade || ""}` : "";
+  const q = encodeURIComponent(`${card.name} ${card.localId || ""} ${card.setName || ""}${gradeTxt}`.trim());
   const qShort = encodeURIComponent(`${card.name} ${card.localId || ""}`.trim());
   return [
-    ["eBay (ventes terminées)", `https://www.ebay.fr/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`],
+    [card.grader ? "eBay (ventes gradées terminées)" : "eBay (ventes terminées)", `https://www.ebay.fr/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`],
     ["Cardmarket", `https://www.cardmarket.com/fr/Pokemon/Products/Search?searchString=${encodeURIComponent(card.name)}`],
     ["Vinted", `https://www.vinted.fr/catalog?search_text=${qShort}`],
     ["Leboncoin", `https://www.leboncoin.fr/recherche?text=${qShort}`],
@@ -166,15 +248,25 @@ const LANGS = { fr: "Français", en: "Anglais", jp: "Japonais", autre: "Autre" }
 function render() {
   $("#count").textContent = cards.length ? `(${cards.reduce((s, c) => s + c.qty, 0)} cartes)` : "";
   const box = $("#collection");
-  if (!cards.length) { box.innerHTML = `<p class="status">Aucune carte pour l'instant. Cherche une carte ci-dessus pour l'ajouter.</p>`; $("#totals").innerHTML = ""; return; }
+  if (!cards.length) { box.innerHTML = `<p class="status">Aucune carte pour l'instant. Cherche une carte ci-dessus pour l'ajouter.</p>`; $("#totals").innerHTML = ""; renderBanner(0, 0); return; }
 
-  let totCm = 0, totLow = 0;
+  let totEst = 0, totLow = 0, totHigh = 0, missing = 0;
   box.innerHTML = "";
-  for (const card of cards) {
+  renderTypeFilter();
+  const shown = new Set(sortedCards());
+  const nFav = cards.filter((c) => c.fav).reduce((s, c) => s + c.qty, 0);
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", (t.dataset.fav === "1") === view.fav));
+  $("#fav-count").textContent = nFav ? ` (${nFav})` : "";
+  let favEst = 0;
+  for (const card of [...shown, ...cards.filter((c) => !shown.has(c))]) {
     const rows = [cardmarketRow(card.pricing?.cardmarket, card.variant), tcgplayerRow(card.pricing?.tcgplayer, card.variant)].filter(Boolean);
     const cm = rows.find((r) => r.site === "Cardmarket");
-    if (cm?.eurAvg) totCm += cm.eurAvg * card.qty;
-    if (cm?.low) totLow += cm.low * card.qty;
+    const est = estOf(card);
+    const manual = card.grader && card.manualPrice;
+    if (est) { totEst += est * card.qty; totLow += (manual ? est : cm?.low ?? est) * card.qty; totHigh += (manual ? est : cm?.high ?? est) * card.qty; }
+    else if (card.fetched) missing += card.qty;
+    if (est && card.fav) favEst += est * card.qty;
+    if (!shown.has(card)) continue;
 
     const el = document.createElement("article");
     el.className = "card";
@@ -187,30 +279,72 @@ function render() {
     el.innerHTML = `
       ${card.image ? `<img src="${esc(card.image + "/low.webp")}" alt="${esc(card.name)}">` : `<div class="noimg">Pas d'image</div>`}
       <div>
-        <h3>${esc(card.name)} ${card.localId ? "n° " + esc(card.localId) : ""}</h3>
-        <div class="meta">${esc(card.setName || card.id)} · ${esc(VARIANTS[card.variant])} · ${esc(LANGS[card.lang])} · ${esc(card.cond)} · ×${card.qty}${card.rarity ? " · " + esc(card.rarity) : ""}</div>
+        <button class="star ${card.fav ? "on" : ""}" data-act="fav" title="${card.fav ? "Retirer des favoris" : "Ajouter aux favoris"}">${card.fav ? "★" : "☆"}</button>
+        <h3>${esc(card.name)} ${card.localId ? "n° " + esc(card.localId) : ""}${est ? ` <span class="est">≈ ${eur(est)}${card.qty > 1 ? ` l'unité · ${eur(est * card.qty)} au total` : ""}</span>` : ""}${card.grader ? ` <span class="grade">${esc(GRADERS[card.grader] || card.grader)}${card.grade ? " " + esc(card.grade) : ""}</span>` : ""}</h3>
+        ${card.grader ? `<div class="gnote">${manual ? `Prix estimé = ta valeur pour la carte gradée.` : `Carte gradée : les prix ci-dessous sont ceux de la carte <b>non gradée</b>. Une carte gradée vaut souvent bien plus (surtout en note 9 ou 10). Clique sur « Modifier » pour saisir sa valeur, par exemple d'après les ventes eBay ci-dessous.`}</div>` : ""}
+        <div class="meta">${esc(card.setName || card.id)}${card.releaseDate ? " (" + esc(card.releaseDate.slice(0, 4)) + ")" : ""} · ${esc(VARIANTS[card.variant])} · ${esc(LANGS[card.lang])} · ${esc(card.cond)} · ×${card.qty}${card.rarity ? " · " + esc(card.rarity) : ""}${typeLabel(card) ? " · " + esc(typeLabel(card)) : ""}</div>
         ${table}
         <div class="links">Chercher aussi : ${searchLinks(card).map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
         <div class="card-actions">
-          <button class="ghost" data-act="qty">Quantité</button>
+          <button class="ghost" data-act="edit">Modifier</button>
           <button class="ghost" data-act="refresh">Actualiser</button>
           <button class="ghost" data-act="del">Retirer</button>
         </div>
       </div>`;
     el.querySelector('[data-act="del"]').onclick = () => { if (confirm(`Retirer ${card.name} ?`)) { cards = cards.filter((c) => c.uid !== card.uid); save(); render(); } };
+    el.querySelector('[data-act="edit"]').onclick = () => openAdd(card, card);
+    el.querySelector('[data-act="fav"]').onclick = () => { card.fav = !card.fav; save(); render(); };
     el.querySelector('[data-act="refresh"]').onclick = () => refresh(card, true);
-    el.querySelector('[data-act="qty"]').onclick = () => { const q = parseInt(prompt("Quantité", card.qty), 10); if (q > 0) { card.qty = q; save(); render(); } };
     box.appendChild(el);
   }
+  if (!shown.size) box.innerHTML = `<p class="status">${view.fav ? "Aucun favori pour l'instant. Clique sur l'étoile ☆ d'une carte pour l'ajouter." : view.type ? "Aucune carte de ce type." : ""}</p>`;
   $("#totals").innerHTML = `
-    <div class="total">Valeur moyenne (Cardmarket)<b>${eur(totCm)}</b></div>
-    <div class="total">Valeur au plus bas (Cardmarket)<b>${eur(totLow)}</b></div>`;
+    <div class="total">Fourchette basse (Cardmarket)<b>${eur(totLow)}</b></div>
+    <div class="total">Fourchette haute (Cardmarket)<b>${eur(totHigh)}</b></div>
+    ${nFav ? `<div class="total">Favoris<b>${eur(favEst)}</b></div>` : ""}`;
+  renderBanner(totEst, missing);
+}
+
+// ---------- Prix estimé total (bandeau du haut) ----------
+function loadHist() { try { return JSON.parse(localStorage.getItem(HIST_KEY)) || []; } catch { return []; } }
+const fmtDate = (t) => new Date(t).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+
+function renderBanner(total, missing) {
+  const box = $("#banner");
+  const priced = cards.filter((c) => c.fetched);
+  if (!cards.length) { box.innerHTML = `<div class="big">—</div><div class="small">Ajoute des cartes pour voir la valeur estimée de ta collection.</div>`; return; }
+  const oldest = priced.length ? Math.min(...priced.map((c) => c.fetched)) : null;
+  const hist = loadHist();
+  const prev = hist.length > 1 ? hist[hist.length - 2] : null;
+  let delta = "";
+  if (prev && prev.total > 0) {
+    const d = total - prev.total, pct = (d / prev.total) * 100;
+    const cls = d >= 0 ? "up" : "down";
+    delta = `<span class="${cls}">${d >= 0 ? "▲ +" : "▼ "}${eur(d)} (${pct >= 0 ? "+" : ""}${pct.toFixed(1)} %)</span> depuis le ${new Date(prev.t).toLocaleDateString("fr-FR")}`;
+  }
+  box.innerHTML = `
+    <div class="label">Prix estimé total de ma collection</div>
+    <div class="big">${eur(total)}</div>
+    <div class="small">${delta ? delta + " · " : ""}${oldest ? `Prix du ${new Date(oldest).toLocaleDateString("fr-FR")}, prochaine mise à jour ${fmtDate(oldest + MAX_AGE_MS)}` : "Chargement des prix…"}${missing ? ` · ${missing} carte(s) sans prix publié` : ""}</div>`;
+}
+
+// Garde un point d'historique par mise à jour (au plus un tous les deux jours) pour suivre l'évolution.
+function snapshot() {
+  const est = cards.reduce((s, c) => s + (estOf(c) || 0) * c.qty, 0);
+  if (!cards.length || !est) return;
+  const hist = loadHist();
+  const last = hist[hist.length - 1];
+  if (last && Date.now() - last.t < MAX_AGE_MS - 3600 * 1000) { last.total = est; }
+  else hist.push({ t: Date.now(), total: est });
+  localStorage.setItem(HIST_KEY, JSON.stringify(hist.slice(-200)));
+  render();
 }
 
 // ---------- Actions globales ----------
 $("#refresh-all").addEventListener("click", async (e) => {
   e.target.disabled = true;
   for (const c of cards) await refresh(c, true);
+  snapshot();
   e.target.disabled = false;
 });
 
@@ -232,6 +366,8 @@ $("#import").addEventListener("change", async (e) => {
   } catch (err) { alert("Fichier invalide : " + err.message); }
 });
 
-// Au chargement : affiche, puis rafraîchit les prix de plus de 24 h.
+// Au chargement : affiche, puis rafraîchit les prix de plus de deux jours.
 render();
-(async () => { for (const c of cards) await refresh(c); })();
+(async () => { for (const c of cards) await refresh(c); snapshot(); })();
+// Si la page reste ouverte, on revérifie toutes les heures.
+setInterval(async () => { for (const c of cards) await refresh(c); snapshot(); }, 3600 * 1000);
