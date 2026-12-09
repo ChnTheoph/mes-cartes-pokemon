@@ -9,10 +9,11 @@
 <body>
   <header>
     <h1>Mes cartes Pokémon</h1>
-    <p class="sub">Prix relevés automatiquement sur les sites de vente, par site : moyenne, plus bas, plus haut.</p>
+    <p class="sub">Prix relevés sur les sites de vente et remis à jour automatiquement tous les deux jours.</p>
   </header>
 
   <main>
+    <section id="banner" class="banner"></section>
     <section class="panel">
       <h2>Ajouter une carte</h2>
       <form id="search-form">
@@ -34,6 +35,27 @@
         </div>
       </div>
       <div id="totals" class="totals"></div>
+      <div class="toolbar">
+        <div class="tabs">
+          <button class="tab" data-fav="0">Toutes</button>
+          <button class="tab" data-fav="1">★ Favoris<span id="fav-count"></span></button>
+        </div>
+        <label>Trier par
+          <select id="sort">
+            <option value="added">Ajout le plus récent</option>
+            <option value="price-desc">Prix : du plus cher au moins cher</option>
+            <option value="price-asc">Prix : du moins cher au plus cher</option>
+            <option value="set">Collection (série), puis numéro</option>
+            <option value="type">Type (Eau, Feu, Plante…)</option>
+            <option value="age-old">Âge : la plus ancienne d'abord</option>
+            <option value="age-new">Âge : la plus récente d'abord</option>
+            <option value="name">Nom (A → Z)</option>
+          </select>
+        </label>
+        <label>Type
+          <select id="type-filter"><option value="">Tous les types</option></select>
+        </label>
+      </div>
       <div id="collection"></div>
     </section>
   </main>
@@ -65,6 +87,24 @@
             <option>Good</option><option>Light Played</option><option>Played</option><option>Poor</option>
           </select>
         </label>
+        <label>Carte gradée (notée par une société, dans un boîtier scellé)
+          <select name="grader">
+            <option value="">Non</option>
+            <option value="PSA">PSA</option>
+            <option value="PCA">PCA</option>
+            <option value="CGC">CGC</option>
+            <option value="BGS">BGS (Beckett)</option>
+            <option value="CA">Collect Aura</option>
+            <option value="SGC">SGC</option>
+            <option value="autre">Autre société</option>
+          </select>
+        </label>
+        <label class="graded-only">Note (ex. 10, 9.5, 8)
+          <input name="grade" type="text" inputmode="decimal">
+        </label>
+        <label class="graded-only">Valeur de la carte gradée en € (facultatif)
+          <input name="manualPrice" type="text" inputmode="decimal" placeholder="ex. 250">
+        </label>
         <div class="row-between">
           <button value="cancel" class="ghost">Annuler</button>
           <button value="ok">Ajouter</button>
@@ -75,7 +115,7 @@
 
   <footer>
     <p>Prix Cardmarket et TCGplayer fournis par <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a>.
-    Cardmarket ne publie pas de « plus haut » : le site affiche la plus haute de ses moyennes récentes (1, 7 et 30 jours).
+    Le prix estimé d'une carte est la tendance du marché Cardmarket (sinon sa moyenne sur 30 jours). Pour une carte gradée, les sites ne publient pas de cote : le site utilise la valeur que tu saisis, sinon le prix de la carte non gradée. Cardmarket ne publie pas de « plus haut » : le site affiche la plus haute de ses moyennes récentes (1, 7 et 30 jours).
     Vinted et Leboncoin interdisent la collecte automatique : le site propose seulement un lien de recherche.</p>
   </footer>
 
