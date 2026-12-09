@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mes cartes Pokémon : prix</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Mes cartes Pokémon</h1>
+    <p class="sub">Prix relevés automatiquement sur les sites de vente, par site : moyenne, plus bas, plus haut.</p>
+  </header>
+
+  <main>
+    <section class="panel">
+      <h2>Ajouter une carte</h2>
+      <form id="search-form">
+        <input id="q-name" type="text" placeholder="Nom de la carte (ex. Dracaufeu)" required>
+        <input id="q-num" type="text" placeholder="Numéro (ex. 136), facultatif">
+        <button type="submit">Chercher</button>
+      </form>
+      <p id="search-status" class="status"></p>
+      <div id="results" class="results"></div>
+    </section>
+
+    <section class="panel">
+      <div class="row-between">
+        <h2>Ma collection <span id="count"></span></h2>
+        <div class="actions">
+          <button id="refresh-all">Mettre à jour les prix</button>
+          <button id="export" class="ghost">Exporter</button>
+          <label class="ghost button">Importer<input id="import" type="file" accept="application/json" hidden></label>
+        </div>
+      </div>
+      <div id="totals" class="totals"></div>
+      <div id="collection"></div>
+    </section>
+  </main>
+
+  <template id="add-dialog-tpl">
+    <dialog class="add-dialog">
+      <form method="dialog">
+        <img class="add-img" alt="">
+        <h3 class="add-title"></h3>
+        <label>Quantité <input name="qty" type="number" min="1" value="1"></label>
+        <label>Version
+          <select name="variant">
+            <option value="normal">Normale</option>
+            <option value="reverse">Reverse</option>
+            <option value="holo">Holo</option>
+          </select>
+        </label>
+        <label>Langue
+          <select name="lang">
+            <option value="fr">Français</option>
+            <option value="en">Anglais</option>
+            <option value="jp">Japonais</option>
+            <option value="autre">Autre</option>
+          </select>
+        </label>
+        <label>État
+          <select name="cond">
+            <option>Mint</option><option selected>Near Mint</option><option>Excellent</option>
+            <option>Good</option><option>Light Played</option><option>Played</option><option>Poor</option>
+          </select>
+        </label>
+        <div class="row-between">
+          <button value="cancel" class="ghost">Annuler</button>
+          <button value="ok">Ajouter</button>
+        </div>
+      </form>
+    </dialog>
+  </template>
+
+  <footer>
+    <p>Prix Cardmarket et TCGplayer fournis par <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a>.
+    Cardmarket ne publie pas de « plus haut » : le site affiche la plus haute de ses moyennes récentes (1, 7 et 30 jours).
+    Vinted et Leboncoin interdisent la collecte automatique : le site propose seulement un lien de recherche.</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
