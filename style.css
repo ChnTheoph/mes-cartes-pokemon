@@ -142,3 +142,16 @@ footer a { color: var(--deep); }
 .grade { display: inline-block; background: var(--ink); color: var(--sun); border-radius: 6px 8px 5px 9px; padding: 1px 8px; font-size: .8rem; font-weight: 800; margin-left: 6px; vertical-align: middle; }
 .gnote { background: #fff6dc; border: 1.5px solid var(--sun); border-radius: 10px 12px 9px 13px; padding: 6px 10px; font-size: .82rem; margin: 4px 0 8px; }
 [hidden] { display: none !important; }
+
+/* Vinted */
+tr.main td { background: #fff6d6; }
+tr.main td:first-child { font-weight: 800; color: var(--deep); }
+.vnote { margin: 6px 0; font-size: .85rem; padding: 6px 10px; border-radius: 8px; background: #fff6d6; }
+button.link { background: none; border: 0; box-shadow: none; padding: 0; color: var(--deep); text-decoration: underline; text-decoration-color: var(--sun); text-decoration-thickness: 2px; cursor: pointer; font: inherit; font-weight: 800; }
+.vinted-dialog { max-width: 560px; width: calc(100% - 24px); }
+.vinted-dialog .steps { margin: 0; padding-left: 20px; font-size: .9rem; display: grid; gap: 4px; }
+.vinted-dialog textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border-radius: 8px; border: 2px solid var(--ink); }
+.vinted-found { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow: auto; }
+.vinted-found .note { width: 100%; margin: 0; }
+.chip { padding: 2px 8px; font-size: .8rem; box-shadow: none; }
+.chip.off { opacity: .4; text-decoration: line-through; }
