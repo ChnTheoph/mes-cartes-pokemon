@@ -159,8 +159,8 @@ const VIEW_KEY = "mes-cartes-pokemon-affichage-v1";
 let view = { sort: "added", fav: false, type: "" };
 try { view = { ...view, ...JSON.parse(localStorage.getItem(VIEW_KEY)) }; } catch {}
 const saveView = () => localStorage.setItem(VIEW_KEY, JSON.stringify(view));
-// Prix estimé d'une carte : la valeur saisie pour une carte gradée, sinon la tendance Cardmarket.
-const estOf = (c) => (c.grader && c.manualPrice) || cardmarketRow(c.pricing?.cardmarket, c.variant)?.estimate || null;
+// Prix estimé d'une carte : la valeur saisie pour une carte gradée, sinon la médiane Vinted, sinon la tendance Cardmarket.
+const estOf = (c) => (c.grader && c.manualPrice) || c.vinted?.med || cardmarketRow(c.pricing?.cardmarket, c.variant)?.estimate || null;
 const dateOf = (c) => c.releaseDate || null;
 function sortedCards() {
   const list = cards.filter((c) => (!view.fav || c.fav) && (!view.type || (c.types || []).includes(view.type)));
@@ -228,6 +228,116 @@ function tcgplayerRow(tp, variant) {
   };
 }
 
+// ---------- Vinted (relevé par copier-coller) ----------
+// Vinted interdit la collecte automatique : l'utilisateur ouvre la recherche Vinted, copie la page
+// (Ctrl+A puis Ctrl+C) et la colle ici. Le site extrait les prix et calcule les statistiques.
+const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
+const round2 = (n) => Math.round(n * 100) / 100;
+
+// Renvoie la liste des prix trouvés dans le texte collé.
+function parseVinted(text) {
+  const prices = [];
+  // Prix au format Vinted : « 12,50 € » ou « € 12.50 ». On ignore le prix « inclus Protection acheteurs ».
+  const re = /(?:(\d{1,5}(?:[  .]\d{3})*(?:[,.]\d{1,2})?)\s*€|€\s*(\d{1,5}(?:[,.]\d{1,2})?))/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const after = text.slice(re.lastIndex, re.lastIndex + 30);
+    if (/^\s*(incl|inclu|\(?\s*protection|tout compris)/i.test(after)) continue;
+    const raw = (m[1] || m[2]).replace(/[  ]/g, "").replace(/\.(?=\d{3}\b)/g, "").replace(",", ".");
+    const v = parseFloat(raw);
+    if (v > 0 && v < 100000) prices.push(v);
+  }
+  // Pas de « € » : on accepte une simple liste de nombres tapés à la main (ex. « 5 6,50 12 »).
+  if (!prices.length) for (const t of text.split(/[\s;]+/)) { const v = parseFloat(t.replace(",", ".")); if (v > 0 && v < 100000) prices.push(v); }
+  return prices;
+}
+
+// Statistiques, en écartant les prix aberrants (lots, boosters, autre carte…) avec la règle des quartiles.
+function vintedStats(all, excluded = new Set()) {
+  const kept = all.filter((_, i) => !excluded.has(i));
+  if (!kept.length) return null;
+  const s = [...kept].sort((a, b) => a - b);
+  const q = (p) => { const i = (s.length - 1) * p, lo = Math.floor(i); return s[lo] + (s[Math.ceil(i)] - s[lo]) * (i - lo); };
+  const q1 = q(0.25), q3 = q(0.75), iqr = q3 - q1;
+  const med = median(s);
+  // Écarte ce qui sort des quartiles, ou vaut plus de 4 fois / moins d'un quart de la médiane.
+  const ok = s.filter((v) => v <= med * 4 && v >= med / 4 && (s.length < 4 || (v >= q1 - 1.5 * iqr && v <= q3 + 1.5 * iqr)));
+  return {
+    t: Date.now(),
+    n: ok.length,
+    outliers: s.length - ok.length,
+    avg: round2(ok.reduce((a, b) => a + b, 0) / ok.length),
+    med: round2(median(ok)),
+    low: ok[0],
+    high: ok[ok.length - 1],
+  };
+}
+
+function vintedRow(v) {
+  if (!v) return null;
+  return {
+    site: "Vinted (annonces)",
+    main: true,
+    money: eur,
+    avg: v.avg,
+    low: v.low,
+    high: v.high,
+    extra: `Médiane ${eur(v.med)} · ${v.n} annonce${v.n > 1 ? "s" : ""}`,
+    updated: v.t,
+  };
+}
+
+function vintedURL(card) {
+  return `https://www.vinted.fr/catalog?search_text=${encodeURIComponent(`${card.name} ${card.localId || ""}`.trim())}`;
+}
+
+function openVinted(card) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "vinted-dialog";
+  dlg.innerHTML = `
+    <form method="dialog">
+      <h3>Prix Vinted : ${esc(card.name)} ${card.localId ? "n° " + esc(card.localId) : ""}</h3>
+      <ol class="steps">
+        <li><a href="${esc(vintedURL(card))}" target="_blank" rel="noopener">Ouvre la recherche Vinted</a> (nouvel onglet). Si besoin, affine la recherche sur Vinted pour ne garder que cette carte.</li>
+        <li>Sur la page Vinted, fais <b>Ctrl+A</b> puis <b>Ctrl+C</b> (sur Mac : Cmd+A, Cmd+C).</li>
+        <li>Reviens ici et colle dans le cadre (<b>Ctrl+V</b>).</li>
+      </ol>
+      <textarea name="paste" rows="5" placeholder="Colle ici la page Vinted, ou tape des prix (ex. 4,50 6 7,90)"></textarea>
+      <div class="vinted-found"></div>
+      <div class="vinted-preview"></div>
+      <div class="row-between">
+        <button value="cancel" class="ghost">Annuler</button>
+        <button value="ok" disabled>Enregistrer</button>
+      </div>
+    </form>`;
+  document.body.appendChild(dlg);
+  const ta = $("textarea", dlg), found = $(".vinted-found", dlg), prev = $(".vinted-preview", dlg), ok = $('button[value="ok"]', dlg);
+  let prices = [], excluded = new Set(), stats = null;
+  const update = () => {
+    stats = vintedStats(prices, excluded);
+    found.innerHTML = prices.length
+      ? `<p class="note">${prices.length} prix trouvé(s). Clique sur un prix pour l'écarter (autre carte, lot…).</p>` +
+        prices.map((p, i) => `<button type="button" class="chip${excluded.has(i) ? " off" : ""}" data-i="${i}">${eur(p)}</button>`).join("")
+      : ta.value.trim() ? `<p class="note">Aucun prix trouvé dans ce texte.</p>` : "";
+    found.querySelectorAll(".chip").forEach((b) => (b.onclick = () => { const i = +b.dataset.i; excluded.has(i) ? excluded.delete(i) : excluded.add(i); update(); }));
+    prev.innerHTML = stats
+      ? `<div class="totals"><div class="total">Moyenne<b>${eur(stats.avg)}</b></div><div class="total">Médiane<b>${eur(stats.med)}</b></div><div class="total">Plus bas<b>${eur(stats.low)}</b></div><div class="total">Plus haut<b>${eur(stats.high)}</b></div></div>` +
+        (stats.outliers ? `<p class="note">${stats.outliers} prix très éloigné(s) des autres ignoré(s) automatiquement.</p>` : "")
+      : "";
+    ok.disabled = !stats;
+  };
+  ta.addEventListener("input", () => { prices = parseVinted(ta.value); excluded = new Set(); update(); });
+  dlg.addEventListener("close", () => {
+    if (dlg.returnValue === "ok" && stats) {
+      card.vinted = stats;
+      card.vintedHist = [...(card.vintedHist || []), { t: stats.t, med: stats.med, n: stats.n }].slice(-50);
+      save(); render(); snapshot();
+    }
+    dlg.remove();
+  });
+  dlg.showModal();
+}
+
 const GRADERS = { PSA: "PSA", PCA: "PCA", CGC: "CGC", BGS: "BGS (Beckett)", CA: "Collect Aura", SGC: "SGC", autre: "Autre société" };
 function searchLinks(card) {
   const gradeTxt = card.grader && card.grader !== "autre" ? ` ${card.grader === "CA" ? "Collect Aura" : card.grader} ${card.grade || ""}` : "";
@@ -236,7 +346,7 @@ function searchLinks(card) {
   return [
     [card.grader ? "eBay (ventes gradées terminées)" : "eBay (ventes terminées)", `https://www.ebay.fr/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`],
     ["Cardmarket", `https://www.cardmarket.com/fr/Pokemon/Products/Search?searchString=${encodeURIComponent(card.name)}`],
-    ["Vinted", `https://www.vinted.fr/catalog?search_text=${qShort}`],
+    ["Vinted", vintedURL(card)],
     ["Leboncoin", `https://www.leboncoin.fr/recherche?text=${qShort}`],
   ];
 }
@@ -259,11 +369,13 @@ function render() {
   $("#fav-count").textContent = nFav ? ` (${nFav})` : "";
   let favEst = 0;
   for (const card of [...shown, ...cards.filter((c) => !shown.has(c))]) {
-    const rows = [cardmarketRow(card.pricing?.cardmarket, card.variant), tcgplayerRow(card.pricing?.tcgplayer, card.variant)].filter(Boolean);
+    const rows = [vintedRow(card.vinted), cardmarketRow(card.pricing?.cardmarket, card.variant), tcgplayerRow(card.pricing?.tcgplayer, card.variant)].filter(Boolean);
+    const vt = card.vinted;
     const cm = rows.find((r) => r.site === "Cardmarket");
     const est = estOf(card);
     const manual = card.grader && card.manualPrice;
-    if (est) { totEst += est * card.qty; totLow += (manual ? est : cm?.low ?? est) * card.qty; totHigh += (manual ? est : cm?.high ?? est) * card.qty; }
+    const ref = vt ? { low: vt.low, high: vt.high } : cm;
+    if (est) { totEst += est * card.qty; totLow += (manual ? est : ref?.low ?? est) * card.qty; totHigh += (manual ? est : ref?.high ?? est) * card.qty; }
     else if (card.fetched) missing += card.qty;
     if (est && card.fav) favEst += est * card.qty;
     if (!shown.has(card)) continue;
@@ -272,7 +384,7 @@ function render() {
     el.className = "card";
     const table = rows.length
       ? `<div class="table-wrap"><table><thead><tr><th>Site</th><th>Moyenne</th><th>Plus bas</th><th>Plus haut</th><th>Autre</th><th>Relevé</th></tr></thead><tbody>${rows
-          .map((r) => `<tr><td>${esc(r.site)}</td><td><b>${r.money(r.avg)}</b></td><td class="low">${r.money(r.low)}</td><td class="high">${r.money(r.high)}</td><td>${esc(r.extra)}</td><td>${r.updated ? new Date(r.updated).toLocaleDateString("fr-FR") : "—"}</td></tr>`)
+          .map((r) => `<tr${r.main ? ' class="main"' : ""}><td>${esc(r.site)}</td><td><b>${r.money(r.avg)}</b></td><td class="low">${r.money(r.low)}</td><td class="high">${r.money(r.high)}</td><td>${esc(r.extra)}</td><td>${r.updated ? new Date(r.updated).toLocaleDateString("fr-FR") : "—"}</td></tr>`)
           .join("")}</tbody></table></div>`
       : `<p class="status">${card.error ? "Erreur : " + esc(card.error) : card.fetched ? "Aucun prix publié pour cette carte." : "Chargement des prix…"}</p>`;
 
@@ -283,9 +395,12 @@ function render() {
         <h3>${esc(card.name)} ${card.localId ? "n° " + esc(card.localId) : ""}${est ? ` <span class="est">≈ ${eur(est)}${card.qty > 1 ? ` l'unité · ${eur(est * card.qty)} au total` : ""}</span>` : ""}${card.grader ? ` <span class="grade">${esc(GRADERS[card.grader] || card.grader)}${card.grade ? " " + esc(card.grade) : ""}</span>` : ""}</h3>
         ${card.grader ? `<div class="gnote">${manual ? `Prix estimé = ta valeur pour la carte gradée.` : `Carte gradée : les prix ci-dessous sont ceux de la carte <b>non gradée</b>. Une carte gradée vaut souvent bien plus (surtout en note 9 ou 10). Clique sur « Modifier » pour saisir sa valeur, par exemple d'après les ventes eBay ci-dessous.`}</div>` : ""}
         <div class="meta">${esc(card.setName || card.id)}${card.releaseDate ? " (" + esc(card.releaseDate.slice(0, 4)) + ")" : ""} · ${esc(VARIANTS[card.variant])} · ${esc(LANGS[card.lang])} · ${esc(card.cond)} · ×${card.qty}${card.rarity ? " · " + esc(card.rarity) : ""}${typeLabel(card) ? " · " + esc(typeLabel(card)) : ""}</div>
+        ${vt ? "" : `<div class="vnote">Pas encore de prix Vinted pour cette carte. <button class="link" data-act="vinted">Relever les prix Vinted</button></div>`}
+        ${vt && Date.now() - vt.t > 14 * 86400000 ? `<div class="vnote">Relevé Vinted de plus de 2 semaines. <button class="link" data-act="vinted">Le refaire</button></div>` : ""}
         ${table}
         <div class="links">Chercher aussi : ${searchLinks(card).map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
         <div class="card-actions">
+          <button data-act="vinted">Prix Vinted</button>
           <button class="ghost" data-act="edit">Modifier</button>
           <button class="ghost" data-act="refresh">Actualiser</button>
           <button class="ghost" data-act="del">Retirer</button>
@@ -295,12 +410,13 @@ function render() {
     el.querySelector('[data-act="edit"]').onclick = () => openAdd(card, card);
     el.querySelector('[data-act="fav"]').onclick = () => { card.fav = !card.fav; save(); render(); };
     el.querySelector('[data-act="refresh"]').onclick = () => refresh(card, true);
+    el.querySelectorAll('[data-act="vinted"]').forEach((b) => (b.onclick = () => openVinted(card)));
     box.appendChild(el);
   }
   if (!shown.size) box.innerHTML = `<p class="status">${view.fav ? "Aucun favori pour l'instant. Clique sur l'étoile ☆ d'une carte pour l'ajouter." : view.type ? "Aucune carte de ce type." : ""}</p>`;
   $("#totals").innerHTML = `
-    <div class="total">Fourchette basse (Cardmarket)<b>${eur(totLow)}</b></div>
-    <div class="total">Fourchette haute (Cardmarket)<b>${eur(totHigh)}</b></div>
+    <div class="total">Fourchette basse<b>${eur(totLow)}</b></div>
+    <div class="total">Fourchette haute<b>${eur(totHigh)}</b></div>
     ${nFav ? `<div class="total">Favoris<b>${eur(favEst)}</b></div>` : ""}`;
   renderBanner(totEst, missing);
 }
