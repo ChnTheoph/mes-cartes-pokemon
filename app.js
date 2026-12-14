@@ -327,23 +327,108 @@ function autoExclude(card, items) {
   return out;
 }
 
-// Au retour du favori : on lit les annonces dans l'adresse, puis on ouvre la fenêtre Vinted de la bonne carte.
+// ---------- Relevé Vinted en un clic ----------
+// « Prix Vinted » ouvre directement la recherche Vinted de la carte. Sur Vinted, un clic sur le favori
+// ramène les annonces ici : le site trie, calcule et enregistre tout seul.
+const FAVORI_KEY = "mes-cartes-pokemon-favori-ok";
+const QUEUE_KEY = "mes-cartes-pokemon-vinted-file";
+
+function goVinted(card) {
+  if (!localStorage.getItem(FAVORI_KEY)) return openSetup(card);
+  localStorage.setItem(PENDING_KEY, card.uid);
+  location.href = vintedURL(card);
+}
+
+function openSetup(card) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "vinted-dialog";
+  dlg.innerHTML = `
+    <form method="dialog">
+      <h3>Une seule fois : ajoute le favori « Capturer Vinted »</h3>
+      <ol class="steps">
+        <li>Affiche la barre des favoris de Chrome : <b>Ctrl+Maj+B</b> (sur Mac : Cmd+Maj+B).</li>
+        <li><b>Glisse</b> ce bouton jaune dans la barre des favoris : <a class="bookmarklet" href="${esc(BOOKMARKLET)}" onclick="event.preventDefault(); alert('Ne clique pas ici : glisse ce bouton dans ta barre de favoris.');">Capturer Vinted</a></li>
+      </ol>
+      <p class="note">C'est un simple marque-page, rien à installer. Ensuite, pour chaque carte : clique sur « Prix Vinted », puis sur le favori dans la page Vinted. Le site calcule et enregistre tout seul.</p>
+      <div class="row-between">
+        <button value="manual" class="ghost">Saisir les prix à la main</button>
+        <button value="ok">C'est fait, aller sur Vinted</button>
+      </div>
+    </form>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener("close", () => {
+    dlg.remove();
+    if (dlg.returnValue === "ok") { localStorage.setItem(FAVORI_KEY, "1"); goVinted(card); }
+    else if (dlg.returnValue === "manual") openVinted(card);
+  });
+  dlg.showModal();
+}
+
+function saveVinted(card, stats) {
+  card.vinted = stats;
+  card.vintedHist = [...(card.vintedHist || []), { t: stats.t, med: stats.med, n: stats.n }].slice(-50);
+  save(); render(); snapshot();
+}
+
+function toast(html, ms = 0) {
+  document.querySelector(".toast")?.remove();
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerHTML = html;
+  document.body.appendChild(el);
+  if (ms) setTimeout(() => el.remove(), ms);
+  return el;
+}
+
+// Au retour du favori : on lit les annonces dans l'adresse, on trie, on calcule et on enregistre.
 function checkVintedReturn() {
   const m = location.hash.match(/^#vinted=(.+)$/);
   if (!m) return;
   history.replaceState(null, "", location.pathname + location.search);
   let data;
   try { data = JSON.parse(decodeURIComponent(m[1])); } catch { return; }
+  localStorage.setItem(FAVORI_KEY, "1");
   const items = (data.a || []).map(([t, p]) => ({ t: String(t), p: +p })).filter((x) => x.p > 0);
   const pendingUid = localStorage.getItem(PENDING_KEY);
   let card = cards.find((c) => c.uid === pendingUid);
-  if (!card) card = cards.find((c) => norm(`${c.name} ${c.localId || ""}`.trim()) === norm(data.q));
-  if (!card) { alert("Annonces reçues, mais je ne sais pas pour quelle carte. Clique d'abord sur « Prix Vinted » de la carte, puis sur « Ouvrir Vinted »."); return; }
+  if (!card) card = cards.find((c) => norm(vintedURL(c)).includes(encodeURIComponent(data.q).toLowerCase()) || norm(`${c.name} ${c.localId || ""}`.trim()) === norm(data.q));
+  if (!card) { alert("Annonces reçues, mais je ne sais pas pour quelle carte. Clique d'abord sur « Prix Vinted » de la carte."); return; }
   localStorage.removeItem(PENDING_KEY);
-  openVinted(card, items);
+  const excluded = autoExclude(card, items);
+  const stats = vintedStats(items.map((x) => x.p), excluded);
+  let queue = [];
+  try { queue = JSON.parse(localStorage.getItem(QUEUE_KEY)) || []; } catch {}
+  queue = queue.filter((u) => u !== card.uid && cards.some((c) => c.uid === u));
+  if (!stats) {
+    localStorage.removeItem(QUEUE_KEY);
+    return openVinted(card, items, excluded);
+  }
+  saveVinted(card, stats);
+  const label = `${esc(card.name)}${card.localId ? " n° " + esc(card.localId) : ""}`;
+  const summary = `<b>${label}</b> : médiane ${eur(stats.med)} (${stats.n} annonce${stats.n > 1 ? "s" : ""}, de ${eur(stats.low)} à ${eur(stats.high)})`;
+  if (queue.length) {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+    const next = cards.find((c) => c.uid === queue[0]);
+    const el = toast(`${summary}<br>Carte suivante dans 3 secondes : ${esc(next.name)} (encore ${queue.length}). <button class="link" data-t="stop">Arrêter</button>`);
+    const timer = setTimeout(() => goVinted(next), 3000);
+    el.querySelector('[data-t="stop"]').onclick = () => { clearTimeout(timer); localStorage.removeItem(QUEUE_KEY); el.remove(); toast("Relevé arrêté.", 3000); };
+  } else {
+    localStorage.removeItem(QUEUE_KEY);
+    const el = toast(`✓ ${summary}. <button class="link" data-t="see">Voir les annonces</button> <button class="link" data-t="x">OK</button>`, 15000);
+    el.querySelector('[data-t="see"]').onclick = () => { el.remove(); openVinted(card, items, excluded); };
+    el.querySelector('[data-t="x"]').onclick = () => el.remove();
+  }
 }
 
-function openVinted(card, captured = null) {
+// Relever toutes les cartes à la suite : un clic sur le favori par carte.
+function vintedAll() {
+  const list = sortedCards();
+  if (!list.length) return;
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(list.map((c) => c.uid)));
+  goVinted(list[0]);
+}
+
+function openVinted(card, captured = null, excludedInit = null) {
   const dlg = document.createElement("dialog");
   dlg.className = "vinted-dialog";
   dlg.innerHTML = `
@@ -351,13 +436,9 @@ function openVinted(card, captured = null) {
       <h3>Prix Vinted : ${esc(card.name)} ${card.localId ? "n° " + esc(card.localId) : ""}</h3>
       ${captured ? "" : `
       <ol class="steps">
-        <li><a class="go-vinted" href="${esc(vintedURL(card))}">Ouvrir Vinted</a> (dans cet onglet). Tu peux affiner la recherche sur Vinted.</li>
-        <li>Sur la page Vinted, clique sur ton favori <b>Capturer Vinted</b>. Tu reviens ici avec les prix.</li>
+        <li><a href="${esc(vintedURL(card))}" target="_blank" rel="noopener">Ouvre la recherche Vinted</a> (nouvel onglet).</li>
+        <li>Copie la page (Ctrl+A, Ctrl+C) et colle-la ci-dessous, ou tape les prix.</li>
       </ol>
-      <details class="howto"><summary>Je n'ai pas encore le favori « Capturer Vinted »</summary>
-        <p>Affiche la barre des favoris (Ctrl+Maj+B), puis <b>glisse ce bouton</b> dedans : <a class="bookmarklet" href="${esc(BOOKMARKLET)}" onclick="event.preventDefault(); alert('Ne clique pas ici : glisse ce bouton dans ta barre de favoris.');">Capturer Vinted</a></p>
-        <p class="note">C'est un simple marque-page, rien à installer. Autre solution : copie la page Vinted (Ctrl+A, Ctrl+C) et colle-la ci-dessous.</p>
-      </details>
       <textarea name="paste" rows="3" placeholder="Ou colle ici la page Vinted, ou tape des prix (ex. 4,50 6 7,90)"></textarea>`}
       <div class="vinted-found"></div>
       <div class="vinted-preview"></div>
@@ -368,9 +449,7 @@ function openVinted(card, captured = null) {
     </form>`;
   document.body.appendChild(dlg);
   const ta = $("textarea", dlg), found = $(".vinted-found", dlg), prev = $(".vinted-preview", dlg), ok = $('button[value="ok"]', dlg);
-  const go = $(".go-vinted", dlg);
-  if (go) go.addEventListener("click", () => { localStorage.setItem(PENDING_KEY, card.uid); });
-  let items = captured || [], excluded = captured ? autoExclude(card, captured) : new Set(), stats = null;
+  let items = captured || [], excluded = excludedInit ? new Set(excludedInit) : captured ? autoExclude(card, captured) : new Set(), stats = null;
   const update = () => {
     stats = vintedStats(items.map((x) => x.p), excluded);
     const kept = items.length - excluded.size;
@@ -391,9 +470,8 @@ function openVinted(card, captured = null) {
   update();
   dlg.addEventListener("close", () => {
     if (dlg.returnValue === "ok" && stats) {
-      card.vinted = stats;
-      card.vintedHist = [...(card.vintedHist || []), { t: stats.t, med: stats.med, n: stats.n }].slice(-50);
-      save(); render(); snapshot();
+      if (captured && card.vinted && card.vintedHist?.length) card.vintedHist.pop(); // on remplace le relevé de tout à l'heure
+      saveVinted(card, stats);
     }
     dlg.remove();
   });
@@ -472,7 +550,7 @@ function render() {
     el.querySelector('[data-act="edit"]').onclick = () => openAdd(card, card);
     el.querySelector('[data-act="fav"]').onclick = () => { card.fav = !card.fav; save(); render(); };
     el.querySelector('[data-act="refresh"]').onclick = () => refresh(card, true);
-    el.querySelectorAll('[data-act="vinted"]').forEach((b) => (b.onclick = () => openVinted(card)));
+    el.querySelectorAll('[data-act="vinted"]').forEach((b) => (b.onclick = () => goVinted(card)));
     box.appendChild(el);
   }
   if (!shown.size) box.innerHTML = `<p class="status">${view.fav ? "Aucun favori pour l'instant. Clique sur l'étoile ☆ d'une carte pour l'ajouter." : view.type ? "Aucune carte de ce type." : ""}</p>`;
@@ -519,6 +597,7 @@ function snapshot() {
 }
 
 // ---------- Actions globales ----------
+$("#vinted-all").addEventListener("click", () => vintedAll());
 $("#refresh-all").addEventListener("click", async (e) => {
   e.target.disabled = true;
   for (const c of cards) await refresh(c, true);
