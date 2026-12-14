@@ -8,13 +8,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&family=Nunito:wght@400;700;800&display=swap">
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <header>
     <div class="inner">
       <h1>Mes cartes Pokémon</h1>
-      <p class="sub">Prix Vinted lus en un clic avec le favori « Capturer Vinted », prix Cardmarket et TCGplayer remis à jour automatiquement tous les deux jours.</p>
+      <p class="sub">Prix Vinted en un clic (bouton « Prix Vinted » puis favori « Capturer Vinted »), prix Cardmarket et TCGplayer remis à jour automatiquement tous les deux jours.</p>
       <img class="mascotte" src="mascotte.webp" alt="" width="306" height="380">
     </div>
   </header>
@@ -36,7 +36,8 @@
       <div class="row-between">
         <h2>Ma collection <span id="count"></span></h2>
         <div class="actions">
-          <button id="refresh-all">Mettre à jour les prix</button>
+          <button id="vinted-all">Prix Vinted de toutes mes cartes</button>
+          <button id="refresh-all" class="ghost">Mettre à jour Cardmarket</button>
           <button id="export" class="ghost">Exporter</button>
           <label class="ghost button">Importer<input id="import" type="file" accept="application/json" hidden></label>
         </div>
@@ -126,6 +127,6 @@
     Vinted et Leboncoin interdisent la collecte automatique : pour Vinted, c'est ton favori qui lit la page de recherche que tu as ouverte, et le site calcule les prix ; pour Leboncoin, le site propose un lien de recherche.</p>
   </footer>
 
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
