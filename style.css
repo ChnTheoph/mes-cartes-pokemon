@@ -155,3 +155,8 @@ button.link { background: none; border: 0; box-shadow: none; padding: 0; color: 
 .vinted-found .note { width: 100%; margin: 0; }
 .chip { padding: 2px 8px; font-size: .8rem; box-shadow: none; }
 .chip.off { opacity: .4; text-decoration: line-through; }
+.vlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; width: 100%; }
+.vlist .chip { width: 100%; text-align: left; white-space: normal; }
+.howto { font-size: .85rem; }
+.howto summary { cursor: pointer; font-weight: 700; }
+a.bookmarklet { display: inline-block; padding: 4px 12px; border-radius: 999px; background: var(--sun); color: var(--ink); font-weight: 800; text-decoration: none; border: 1.5px solid var(--ink); cursor: grab; }
