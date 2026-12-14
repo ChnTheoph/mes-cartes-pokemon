@@ -118,11 +118,12 @@ function typesOf(full) {
 const typeLabel = (c) => (c.types?.length ? c.types.join(" / ") : null);
 
 async function refresh(card, force = false) {
-  if (!force && card.fetched && card.types && Date.now() - card.fetched < MAX_AGE_MS) return;
+  if (!force && card.fetched && card.types && card.setTotal !== undefined && Date.now() - card.fetched < MAX_AGE_MS) return;
   try {
     const full = await getJSON(`${API}/${card.apiLang}/cards/${encodeURIComponent(card.id)}`);
     card.setName = full.set?.name || card.setName;
     card.setId = full.set?.id || card.setId;
+    card.setTotal = full.set?.cardCount?.official || null;
     if (!card.releaseDate && card.setId) card.releaseDate = await setReleaseDate(card.apiLang, card.setId);
     card.localId = full.localId;
     card.rarity = full.rarity;
@@ -288,7 +289,7 @@ function vintedRow(v) {
 }
 
 function vintedURL(card) {
-  return `https://www.vinted.fr/catalog?search_text=${encodeURIComponent(`${card.name} ${card.localId || ""}`.trim())}`;
+  return `https://www.vinted.fr/catalog?search_text=${encodeURIComponent(`${card.name} ${card.localId || ""}${card.localId && card.setTotal ? "/" + card.setTotal : ""}`.trim())}`;
 }
 
 // ---------- Bouton favori « Capturer Vinted » ----------
@@ -300,19 +301,28 @@ const BOOKMARKLET = "javascript:" + encodeURIComponent(`(()=>{const S=${JSON.str
 
 const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 // Annonces à écarter d'office : cartes gradées, lots, objets dérivés, rééditions…
-const NOT_CARD = /\b(psa|pca|cgc|ccc|bgs|sgc|collect ?aura|grad[ée]e?|lot|lots|sweat|t-?shirt|pull|peluche|figurine|classeur|portfolio|booster|display|coffret|etb|proxy|custom|fan ?art|reprint|replique|faux|fake|metal|gold|dore|jouet|poster|affiche|tapis|playmat)\b/;
+const NOT_CARD = /\b(psa|pca|cgc|ccc|bgs|sgc|collect ?aura|grade[es]*|grading|lots?|lote|pack|sweat|t-?shirt|pull|pyjama|peluches?|figurines?|figuras?|classeur|portfolio|boosters?|display|coffret|etb|proxy|custom|fan ?art|reprint|repliques?|faux|fake|metal|gold|dore|jouets?|posters?|affiches?|tapis|playmat|sleeves?|jetons?|pins?|stickers?|autocollants?|mug|cosplay)\b/;
+const LANG_WORDS = { fr: /\b(anglaise?|english|anglais|eng|japonaise?|japanese|jap|jp|allemande?|german|italienne?|espagnole?|chinoise?|coreenne?|korean)\b/, en: /\b(francaise?|fr|vf|japonaise?|japanese|jap|jp)\b/ };
 function autoExclude(card, items) {
   const name = norm(card.name).split(/[\s-]+/)[0];
   const n = String(card.localId || "").replace(/^0+/, "");
   const hasNum = (t) => n && new RegExp(`(^|[^0-9])0*${n}(\\s*/\\s*\\d+|[^0-9]|$)`).test(t);
+  // Numéro complet, ex. « 4/102 » : le plus sûr pour reconnaître la carte.
+  const hasFull = (t) => n && card.setTotal && new RegExp(`(^|[^0-9])0*${n}\\s*/\\s*0*${card.setTotal}([^0-9]|$)`).test(t);
   const titles = items.map((it) => norm(it.t));
   const withNum = titles.filter((t) => hasNum(t)).length;
+  const withFull = titles.filter((t) => hasFull(t)).length;
+  const langRe = LANG_WORDS[card.lang];
+  const celeb = /celebration/.test(norm(card.setName));
   const out = new Set();
   titles.forEach((t, i) => {
     if (!t) return;
     if (NOT_CARD.test(t)) out.add(i);
     else if (name && !t.includes(name)) out.add(i);
-    else if (withNum >= 3 && !hasNum(t)) out.add(i);
+    else if (withFull >= 2 && !hasFull(t)) out.add(i);
+    else if (withFull < 2 && withNum >= 3 && !hasNum(t)) out.add(i);
+    else if (langRe && langRe.test(t)) out.add(i);
+    else if (!celeb && /\b(30 ans|celebrations?|anniversaire)\b/.test(t)) out.add(i);
   });
   return out;
 }
