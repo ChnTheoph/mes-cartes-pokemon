@@ -291,18 +291,64 @@ function vintedURL(card) {
   return `https://www.vinted.fr/catalog?search_text=${encodeURIComponent(`${card.name} ${card.localId || ""}`.trim())}`;
 }
 
-function openVinted(card) {
+// ---------- Bouton favori « Capturer Vinted » ----------
+// Un simple marque-page : sur une page de recherche Vinted, il lit le titre et le prix de chaque annonce
+// (texte des images) et revient sur ce site avec ces annonces dans l'adresse (#vinted=...).
+const SITE_URL = "https://chntheoph.github.io/mes-cartes-pokemon/";
+const PENDING_KEY = "mes-cartes-pokemon-vinted-en-cours";
+const BOOKMARKLET = "javascript:" + encodeURIComponent(`(()=>{const S=${JSON.stringify(SITE_URL)};const seen=new Set();const a=[...document.querySelectorAll('[data-testid*="grid-item"] img')].map(i=>i.alt||'').filter(x=>/€/.test(x)).map(x=>{const m=x.match(/(\\d+(?:[.,]\\d+)?)\\s*€/);return[x.split(/, (?:marque|état|taille)\\s*:/i)[0].slice(0,120),m?parseFloat(m[1].replace(',','.')):0]}).filter(x=>x[1]>0&&!seen.has(x.join('|'))&&seen.add(x.join('|')));if(!a.length){alert('Aucune annonce trouvée : utilise ce bouton sur une page de recherche Vinted.');return}location.href=S+'#vinted='+encodeURIComponent(JSON.stringify({q:new URLSearchParams(location.search).get('search_text')||'',a}))})()`);
+
+const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+// Annonces à écarter d'office : cartes gradées, lots, objets dérivés, rééditions…
+const NOT_CARD = /\b(psa|pca|cgc|ccc|bgs|sgc|collect ?aura|grad[ée]e?|lot|lots|sweat|t-?shirt|pull|peluche|figurine|classeur|portfolio|booster|display|coffret|etb|proxy|custom|fan ?art|reprint|replique|faux|fake|metal|gold|dore|jouet|poster|affiche|tapis|playmat)\b/;
+function autoExclude(card, items) {
+  const name = norm(card.name).split(/[\s-]+/)[0];
+  const n = String(card.localId || "").replace(/^0+/, "");
+  const hasNum = (t) => n && new RegExp(`(^|[^0-9])0*${n}(\\s*/\\s*\\d+|[^0-9]|$)`).test(t);
+  const titles = items.map((it) => norm(it.t));
+  const withNum = titles.filter((t) => hasNum(t)).length;
+  const out = new Set();
+  titles.forEach((t, i) => {
+    if (!t) return;
+    if (NOT_CARD.test(t)) out.add(i);
+    else if (name && !t.includes(name)) out.add(i);
+    else if (withNum >= 3 && !hasNum(t)) out.add(i);
+  });
+  return out;
+}
+
+// Au retour du favori : on lit les annonces dans l'adresse, puis on ouvre la fenêtre Vinted de la bonne carte.
+function checkVintedReturn() {
+  const m = location.hash.match(/^#vinted=(.+)$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  let data;
+  try { data = JSON.parse(decodeURIComponent(m[1])); } catch { return; }
+  const items = (data.a || []).map(([t, p]) => ({ t: String(t), p: +p })).filter((x) => x.p > 0);
+  const pendingUid = localStorage.getItem(PENDING_KEY);
+  let card = cards.find((c) => c.uid === pendingUid);
+  if (!card) card = cards.find((c) => norm(`${c.name} ${c.localId || ""}`.trim()) === norm(data.q));
+  if (!card) { alert("Annonces reçues, mais je ne sais pas pour quelle carte. Clique d'abord sur « Prix Vinted » de la carte, puis sur « Ouvrir Vinted »."); return; }
+  localStorage.removeItem(PENDING_KEY);
+  openVinted(card, items);
+}
+
+function openVinted(card, captured = null) {
   const dlg = document.createElement("dialog");
   dlg.className = "vinted-dialog";
   dlg.innerHTML = `
     <form method="dialog">
       <h3>Prix Vinted : ${esc(card.name)} ${card.localId ? "n° " + esc(card.localId) : ""}</h3>
+      ${captured ? "" : `
       <ol class="steps">
-        <li><a href="${esc(vintedURL(card))}" target="_blank" rel="noopener">Ouvre la recherche Vinted</a> (nouvel onglet). Si besoin, affine la recherche sur Vinted pour ne garder que cette carte.</li>
-        <li>Sur la page Vinted, fais <b>Ctrl+A</b> puis <b>Ctrl+C</b> (sur Mac : Cmd+A, Cmd+C).</li>
-        <li>Reviens ici et colle dans le cadre (<b>Ctrl+V</b>).</li>
+        <li><a class="go-vinted" href="${esc(vintedURL(card))}">Ouvrir Vinted</a> (dans cet onglet). Tu peux affiner la recherche sur Vinted.</li>
+        <li>Sur la page Vinted, clique sur ton favori <b>Capturer Vinted</b>. Tu reviens ici avec les prix.</li>
       </ol>
-      <textarea name="paste" rows="5" placeholder="Colle ici la page Vinted, ou tape des prix (ex. 4,50 6 7,90)"></textarea>
+      <details class="howto"><summary>Je n'ai pas encore le favori « Capturer Vinted »</summary>
+        <p>Affiche la barre des favoris (Ctrl+Maj+B), puis <b>glisse ce bouton</b> dedans : <a class="bookmarklet" href="${esc(BOOKMARKLET)}" onclick="event.preventDefault(); alert('Ne clique pas ici : glisse ce bouton dans ta barre de favoris.');">Capturer Vinted</a></p>
+        <p class="note">C'est un simple marque-page, rien à installer. Autre solution : copie la page Vinted (Ctrl+A, Ctrl+C) et colle-la ci-dessous.</p>
+      </details>
+      <textarea name="paste" rows="3" placeholder="Ou colle ici la page Vinted, ou tape des prix (ex. 4,50 6 7,90)"></textarea>`}
       <div class="vinted-found"></div>
       <div class="vinted-preview"></div>
       <div class="row-between">
@@ -312,13 +358,18 @@ function openVinted(card) {
     </form>`;
   document.body.appendChild(dlg);
   const ta = $("textarea", dlg), found = $(".vinted-found", dlg), prev = $(".vinted-preview", dlg), ok = $('button[value="ok"]', dlg);
-  let prices = [], excluded = new Set(), stats = null;
+  const go = $(".go-vinted", dlg);
+  if (go) go.addEventListener("click", () => { localStorage.setItem(PENDING_KEY, card.uid); });
+  let items = captured || [], excluded = captured ? autoExclude(card, captured) : new Set(), stats = null;
   const update = () => {
-    stats = vintedStats(prices, excluded);
-    found.innerHTML = prices.length
-      ? `<p class="note">${prices.length} prix trouvé(s). Clique sur un prix pour l'écarter (autre carte, lot…).</p>` +
-        prices.map((p, i) => `<button type="button" class="chip${excluded.has(i) ? " off" : ""}" data-i="${i}">${eur(p)}</button>`).join("")
-      : ta.value.trim() ? `<p class="note">Aucun prix trouvé dans ce texte.</p>` : "";
+    stats = vintedStats(items.map((x) => x.p), excluded);
+    const kept = items.length - excluded.size;
+    found.innerHTML = items.length
+      ? `<p class="note">${items.length} annonce(s) lue(s), ${kept} gardée(s)${captured ? " (cartes gradées, lots, objets et autres cartes écartés d'office)" : ""}. Clique sur une annonce pour la garder ou l'écarter.</p>` +
+        (captured
+          ? `<ul class="vlist">${items.map((x, i) => `<li><button type="button" class="chip${excluded.has(i) ? " off" : ""}" data-i="${i}"><b>${eur(x.p)}</b> ${esc(x.t)}</button></li>`).join("")}</ul>`
+          : items.map((x, i) => `<button type="button" class="chip${excluded.has(i) ? " off" : ""}" data-i="${i}">${eur(x.p)}</button>`).join(""))
+      : ta && ta.value.trim() ? `<p class="note">Aucun prix trouvé dans ce texte.</p>` : captured ? `<p class="note">Aucune annonce reçue.</p>` : "";
     found.querySelectorAll(".chip").forEach((b) => (b.onclick = () => { const i = +b.dataset.i; excluded.has(i) ? excluded.delete(i) : excluded.add(i); update(); }));
     prev.innerHTML = stats
       ? `<div class="totals"><div class="total">Moyenne<b>${eur(stats.avg)}</b></div><div class="total">Médiane<b>${eur(stats.med)}</b></div><div class="total">Plus bas<b>${eur(stats.low)}</b></div><div class="total">Plus haut<b>${eur(stats.high)}</b></div></div>` +
@@ -326,7 +377,8 @@ function openVinted(card) {
       : "";
     ok.disabled = !stats;
   };
-  ta.addEventListener("input", () => { prices = parseVinted(ta.value); excluded = new Set(); update(); });
+  if (ta) ta.addEventListener("input", () => { items = parseVinted(ta.value).map((p) => ({ t: "", p })); excluded = new Set(); update(); });
+  update();
   dlg.addEventListener("close", () => {
     if (dlg.returnValue === "ok" && stats) {
       card.vinted = stats;
@@ -484,6 +536,7 @@ $("#import").addEventListener("change", async (e) => {
 
 // Au chargement : affiche, puis rafraîchit les prix de plus de deux jours.
 render();
+checkVintedReturn();
 (async () => { for (const c of cards) await refresh(c); snapshot(); })();
 // Si la page reste ouverte, on revérifie toutes les heures.
 setInterval(async () => { for (const c of cards) await refresh(c); snapshot(); }, 3600 * 1000);
